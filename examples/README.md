@@ -143,3 +143,13 @@ graph run ID and shows how strict replay catches a changed question.
 [Replay a library lookup](claude-agent-sdk-stdio/README.md) to check a tool
 name, its arguments and the returned shelf. The second test records a call
 to a local Claude Agent SDK tool over stdio and checks for argument drift.
+
+## 14. PydanticAI tool calls with pytest
+
+[Replay the structured order-status flow](pydantic-ai-offline-vcr/README.md) to
+run a local tool call between two synthetic model turns and assert the structured
+`OrderStatusResult` with zero external dependencies or API keys:
+
+```bash
+PYTHONPATH=python/evalvcr/src pytest -p evalvcr.pytest_plugin examples/pydantic-ai-offline-vcr/ -v
+```
