@@ -217,6 +217,57 @@ class TestCyclesRegression(unittest.TestCase):
         self.assertEqual(diff_values({2: "two"}, {"2": "two"}), [])
         self.assertEqual(diff_values({2: "two"}, {"2": "three"}), [{"path": "2", "expected": "two", "actual": "three"}])
 
+    def test_miss_diagnostics_candidate_index_field_overlap_and_scrubbing(self) -> None:
+        raw_secret = "sk-" + "live_" + "testsecret1234567890abcdef"
+        with tempfile.TemporaryDirectory() as tmp:
+            cassette_dir = Path(tmp) / "cassettes"
+            with CassetteVCR("miss-diag", cassette_dir=cassette_dir, mode="record", scrub=False) as vcr:
+                vcr.interact(
+                    "http.fetch",
+                    "api",
+                    {"method": "GET", "target": "https://api.test/ping", "body": {"ping": True}},
+                    lambda: {"response": {"status": 200}},
+                )
+                vcr.interact(
+                    "llm.chat",
+                    "openai",
+                    {
+                        "method": "POST",
+                        "target": "https://api.openai.com/v1/chat/completions",
+                        "body": {"model": "gpt-4o", "prompt": "turn one"},
+                    },
+                    lambda: {"response": {"body": {"text": "one"}}},
+                )
+                vcr.interact(
+                    "llm.chat",
+                    "openai",
+                    {
+                        "method": "POST",
+                        "target": "https://api.openai.com/v1/chat/completions",
+                        "body": {"model": "gpt-4o", "prompt": f"turn two {raw_secret}", "extra": True},
+                    },
+                    lambda: {"response": {"body": {"text": "two"}}},
+                )
+
+            with CassetteVCR("miss-diag", cassette_dir=cassette_dir, mode="replay", scrub=False) as vcr:
+                with self.assertRaises(CassetteMissError) as caught:
+                    vcr.interact(
+                        "llm.chat",
+                        "openai",
+                        {
+                            "method": "POST",
+                            "target": "https://api.openai.com/v1/chat/completions",
+                            "body": {"model": "gpt-4o", "prompt": f"turn three {raw_secret}", "extra": True},
+                        },
+                        lambda: {},
+                    )
+                err = caught.exception
+                self.assertEqual(err.candidate_index, 2)
+                self.assertIn("closest candidate index=2", str(err))
+                self.assertIn("body.prompt", str(err))
+                self.assertNotIn(raw_secret, str(err))
+                self.assertNotIn(raw_secret, json.dumps(err.diffs))
+
 
 if __name__ == "__main__":
     unittest.main()

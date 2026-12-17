@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 
 from evalvcr._version import __version__
 from evalvcr.normalizers import RequestNormalizer, apply_request_normalizers
-from evalvcr.scrub import scrub_value, scrub_value_detailed
+from evalvcr.scrub import scrub_text, scrub_value, scrub_value_detailed
 
 VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
     {
@@ -65,8 +65,8 @@ def _walk_non_finite(value: Any, path: str, errors: list[str]) -> None:
 
 def _format_miss_diff(diff: dict[str, Any]) -> str:
     path = diff.get("path") or "<root>"
-    expected = json.dumps(diff.get("expected"), ensure_ascii=False)
-    actual = json.dumps(diff.get("actual"), ensure_ascii=False)
+    expected = scrub_text(json.dumps(scrub_value(diff.get("expected")), ensure_ascii=False))
+    actual = scrub_text(json.dumps(scrub_value(diff.get("actual")), ensure_ascii=False))
     if len(expected) > 80:
         expected = expected[:77] + "..."
     if len(actual) > 80:
@@ -83,14 +83,28 @@ class CassetteMissError(RuntimeError):
         provider: str,
         target: str,
         fingerprint: str,
+        candidate_index: int | None = None,
         diffs: list[dict[str, Any]] | None = None,
         message: str | None = None,
     ) -> None:
-        self.diffs = list(diffs or [])
+        self.candidate_index = candidate_index
+        self.diffs = [
+            {
+                "path": d.get("path"),
+                "expected": scrub_value(d.get("expected")),
+                "actual": scrub_value(d.get("actual")),
+            }
+            for d in (diffs or [])
+        ]
         diff_summary = "; ".join(_format_miss_diff(d) for d in self.diffs[:3])
+        candidate_tag = (
+            f" [closest candidate index={candidate_index}]"
+            if candidate_index is not None
+            else ""
+        )
         msg = message or (
             f'Cassette miss in "{cassette_name}" for {kind} ({provider}) '
-            f'target "{target}" [fingerprint={fingerprint}]'
+            f'target "{scrub_text(target)}" [fingerprint={fingerprint}]{candidate_tag}'
         )
         if diff_summary and (message is None or diff_summary not in msg):
             msg = f"{msg}: {diff_summary}"
@@ -876,33 +890,102 @@ class CassetteVCR:
             return str(scrubbed_req["target"])
         return str(request.get("target", ""))
 
+    @staticmethod
+    def _collect_leaf_fields(
+        value: Any,
+        prefix: str,
+        out: dict[str, str],
+        ancestors: set[int] | None = None,
+        depth: int = 0,
+    ) -> None:
+        if depth > 32:
+            if prefix:
+                out[prefix] = '"[MAX_DEPTH]"'
+            return
+        if not isinstance(value, (dict, list)):
+            if prefix:
+                out[prefix] = canonical_json(value)
+            return
+        seen = set() if ancestors is None else ancestors
+        obj_id = id(value)
+        if obj_id in seen:
+            if prefix:
+                out[prefix] = '"[CIRCULAR]"'
+            return
+        seen.add(obj_id)
+        try:
+            if isinstance(value, list):
+                for idx, item in enumerate(value):
+                    CassetteVCR._collect_leaf_fields(
+                        item, f"{prefix}[{idx}]", out, seen, depth + 1
+                    )
+            else:
+                for key, item in value.items():
+                    next_path = f"{prefix}.{key}" if prefix else str(key)
+                    CassetteVCR._collect_leaf_fields(
+                        item, next_path, out, seen, depth + 1
+                    )
+        finally:
+            seen.remove(obj_id)
+
     def _closest_unconsumed(
         self,
         kind: str,
         provider: str,
         target: str,
-    ) -> tuple[int, dict[str, Any]] | None:
-        """Rank unused recordings: kind+provider+target, then kind+provider, then kind."""
-        ranked: list[tuple[int, int, dict[str, Any]]] = []
-        for idx, item in enumerate(self._recorded):
-            if idx in self._consumed_indices:
-                continue
-            comp_req, _comp_fp = self._recorded_comparison(item)
-            item_target = str(comp_req.get("target", "")) if isinstance(comp_req, dict) else ""
-            if item.get("kind") == kind and item.get("provider") == provider and item_target == target:
-                rank = 0
-            elif item.get("kind") == kind and item.get("provider") == provider:
-                rank = 1
-            elif item.get("kind") == kind:
-                rank = 2
-            else:
-                continue
-            ranked.append((rank, idx, item))
-        if not ranked:
+        actual_env: dict[str, Any],
+    ) -> tuple[int, dict[str, Any], dict[str, Any], str] | None:
+        """Select closest unused candidate: same kind first, then highest field overlap."""
+        unconsumed = [
+            (idx, item)
+            for idx, item in enumerate(self._recorded)
+            if idx not in self._consumed_indices
+        ]
+        if not unconsumed:
             return None
-        ranked.sort(key=lambda row: (row[0], row[1]))
-        _rank, idx, item = ranked[0]
-        return idx, item
+        same_kind = [(idx, item) for idx, item in unconsumed if item.get("kind") == kind]
+        pool = same_kind if same_kind else unconsumed
+
+        actual_leaves: dict[str, str] = {}
+        self._collect_leaf_fields(actual_env, "", actual_leaves)
+
+        ranked: list[tuple[int, int, int, int, int, int, dict[str, Any], dict[str, Any], str]] = []
+        for idx, item in pool:
+            comp_req, comp_fp = self._recorded_comparison(item)
+            item_env = scrub_value(
+                _envelope_from_scrubbed(item["kind"], item["provider"], comp_req)
+                if self._request_normalizers
+                else build_fingerprint_envelope(item["kind"], item["provider"], comp_req)
+            )
+            item_leaves: dict[str, str] = {}
+            self._collect_leaf_fields(item_env, "", item_leaves)
+            exact_matches = 0
+            key_matches = 0
+            for path, act_val in actual_leaves.items():
+                exp_val = item_leaves.get(path)
+                if exp_val is not None:
+                    key_matches += 1
+                    if exp_val == act_val:
+                        exact_matches += 1
+            prov_match = 1 if item.get("provider") == provider else 0
+            item_target = str(comp_req.get("target", "")) if isinstance(comp_req, dict) else ""
+            target_match = 1 if item_target == target else 0
+            ranked.append(
+                (
+                    -exact_matches,
+                    -key_matches,
+                    -prov_match,
+                    -target_match,
+                    idx,
+                    idx,
+                    item,
+                    item_env,
+                    comp_fp,
+                )
+            )
+        ranked.sort(key=lambda row: (row[0], row[1], row[2], row[3], row[4]))
+        _, _, _, _, _, idx, item, item_env, comp_fp = ranked[0]
+        return idx, item, item_env, comp_fp
 
     def _raise_replay_miss(
         self,
@@ -912,36 +995,30 @@ class CassetteVCR:
         scrubbed_req: Any,
         fingerprint: str,
     ) -> None:
-        target = self._scrubbed_target(request, scrubbed_req)
+        target = scrub_text(str(scrub_value(self._scrubbed_target(request, scrubbed_req))))
         effective_req = (
             scrubbed_req.value
             if hasattr(scrubbed_req, "value")
             else (scrubbed_req if isinstance(scrubbed_req, dict) else request)
         )
+        actual_env = scrub_value(
+            _envelope_from_scrubbed(kind, provider, effective_req)
+            if self._request_normalizers
+            else build_fingerprint_envelope(kind, provider, effective_req)
+        )
         diffs: list[dict[str, Any]] = []
-        closest = self._closest_unconsumed(kind, provider, target)
+        candidate_index: int | None = None
+        closest = self._closest_unconsumed(kind, provider, target, actual_env)
         if closest is not None:
-            _idx, recorded_item = closest
-            comp_req, comp_fp = self._recorded_comparison(recorded_item)
-            expected_env = (
-                _envelope_from_scrubbed(
-                    recorded_item["kind"],
-                    recorded_item["provider"],
-                    comp_req,
-                )
-                if self._request_normalizers
-                else build_fingerprint_envelope(
-                    recorded_item["kind"],
-                    recorded_item["provider"],
-                    comp_req,
-                )
-            )
-            actual_env = (
-                _envelope_from_scrubbed(kind, provider, effective_req)
-                if self._request_normalizers
-                else build_fingerprint_envelope(kind, provider, effective_req)
-            )
-            diffs = diff_values(expected_env, actual_env)
+            candidate_index, _recorded_item, expected_env, comp_fp = closest
+            diffs = [
+                {
+                    "path": d.get("path"),
+                    "expected": scrub_value(d.get("expected")),
+                    "actual": scrub_value(d.get("actual")),
+                }
+                for d in diff_values(expected_env, actual_env)
+            ]
             if not diffs:
                 diffs.append(
                     {
@@ -956,6 +1033,7 @@ class CassetteVCR:
             provider=provider,
             target=target,
             fingerprint=fingerprint,
+            candidate_index=candidate_index,
             diffs=diffs,
         )
 
