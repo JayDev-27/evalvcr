@@ -343,6 +343,61 @@ def field_normalizer(
     return normalize
 
 
+DEFAULT_VOLATILE_KEYS: tuple[str, ...] = ("id", "created", "request_id", "timestamp")
+
+
+def _leaf_property_key(path: str) -> str | None:
+    if not path:
+        return None
+    last_dot = path.rfind(".")
+    leaf = path if last_dot == -1 else path[last_dot + 1 :]
+    if not leaf or "[" in leaf:
+        return None
+    return leaf
+
+
+def _normalize_volatile_scalar(value: Any) -> Any:
+    if isinstance(value, str):
+        if _UUID_EXACT_RE.match(value):
+            return "<uuid>"
+        iso_match = _ISO8601_EXACT_RE.match(value)
+        if iso_match and _is_valid_iso_parts(iso_match):
+            return "<iso8601>"
+        return "<string>"
+    if not isinstance(value, bool) and isinstance(value, int):
+        if _UNIX_SECONDS_MIN <= value <= _UNIX_SECONDS_MAX:
+            return "<unix-s>"
+        if _UNIX_MILLIS_MIN <= value <= _UNIX_MILLIS_MAX:
+            return "<unix-ms>"
+        return "<int>"
+    return value
+
+
+def volatile_fields_preset(
+    *,
+    keys: Sequence[str] | None = None,
+    extra_keys: Sequence[str] | None = None,
+    paths: Sequence[str] | None = None,
+) -> RequestNormalizer:
+    active_keys = set(DEFAULT_VOLATILE_KEYS if keys is None else keys)
+    if extra_keys:
+        active_keys.update(extra_keys)
+    scoped = tuple(paths) if paths else None
+
+    def normalize(request: dict[str, Any], context: dict[str, str]) -> dict[str, Any]:
+        def inner(value: Any, ctx: dict[str, str]) -> Any:
+            leaf = _leaf_property_key(ctx["path"])
+            if leaf is None or leaf not in active_keys:
+                return value
+            if not matches_normalizer_path(ctx["path"], scoped):
+                return value
+            return _normalize_volatile_scalar(value)
+
+        return map_request_values(request, context, inner)
+
+    return normalize
+
+
 def apply_request_normalizers(
     request: dict[str, Any],
     normalizers: Sequence[RequestNormalizer],

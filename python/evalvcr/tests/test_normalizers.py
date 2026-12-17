@@ -19,6 +19,7 @@ from evalvcr import (
     scrub_cassette,
     unix_timestamp_normalizer,
     uuid_normalizer,
+    volatile_fields_preset,
 )
 from evalvcr.normalizers import matches_normalizer_path
 
@@ -241,6 +242,75 @@ class RequestNormalizersTests(unittest.TestCase):
             {"kind": "http.fetch", "provider": "example.test"},
         )
         self.assertEqual(out["body"]["token"], "<tok>")
+
+    def test_volatile_fields_preset_shapes_and_overrides(self) -> None:
+        preset = volatile_fields_preset(extra_keys=["trace_id"])
+        req_a = {
+            "method": "POST",
+            "target": "https://api.example.test/v1/chat",
+            "body": {
+                "id": "chatcmpl-1",
+                "created": 1735689600,
+                "request_id": "11111111-2222-4333-8444-555555555555",
+                "timestamp": "2026-12-17T10:15:30Z",
+                "meta": {
+                    "id": 7,
+                    "timestamp": 1735689600123,
+                    "trace_id": "trace-1",
+                },
+                "prompt": "unchanged",
+            },
+        }
+        req_b = {
+            "method": "POST",
+            "target": "https://api.example.test/v1/chat",
+            "body": {
+                "id": "chatcmpl-2",
+                "created": 1735689999,
+                "request_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                "timestamp": "2026-12-17T11:00:00Z",
+                "meta": {
+                    "id": 99,
+                    "timestamp": 1735689999999,
+                    "trace_id": "trace-2",
+                },
+                "prompt": "unchanged",
+            },
+        }
+        norm_a = preset(req_a, {"kind": "http.fetch", "provider": "example.test"})
+        norm_b = preset(req_b, {"kind": "http.fetch", "provider": "example.test"})
+        self.assertEqual(
+            norm_a["body"],
+            {
+                "id": "<string>",
+                "created": "<unix-s>",
+                "request_id": "<uuid>",
+                "timestamp": "<iso8601>",
+                "meta": {
+                    "id": "<int>",
+                    "timestamp": "<unix-ms>",
+                    "trace_id": "<string>",
+                },
+                "prompt": "unchanged",
+            },
+        )
+        self.assertEqual(norm_a, norm_b)
+        self.assertNotEqual(
+            compute_fingerprint("http.fetch", "example.test", req_a),
+            compute_fingerprint("http.fetch", "example.test", req_b),
+        )
+        self.assertEqual(
+            compute_fingerprint("http.fetch", "example.test", norm_a),
+            compute_fingerprint("http.fetch", "example.test", norm_b),
+        )
+
+        # Custom keys replace defaults cleanly.
+        only_nonce = volatile_fields_preset(keys=["nonce"])
+        out = only_nonce(
+            {"target": "https://api.example.test", "body": {"id": "keep", "nonce": "n1"}},
+            {"kind": "http.fetch", "provider": "example.test"},
+        )
+        self.assertEqual(out["body"], {"id": "keep", "nonce": "<string>"})
 
 
 if __name__ == "__main__":

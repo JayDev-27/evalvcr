@@ -39,6 +39,19 @@ export interface PatternNormalizerOptions {
   inline?: boolean;
 }
 
+export interface VolatileFieldsPresetOptions {
+  keys?: readonly string[];
+  extraKeys?: readonly string[];
+  paths?: readonly string[];
+}
+
+export const DEFAULT_VOLATILE_KEYS: readonly string[] = [
+  "id",
+  "created",
+  "request_id",
+  "timestamp",
+];
+
 const MAX_WALK_DEPTH = 64;
 
 const UUID_EXACT_RE =
@@ -403,6 +416,59 @@ export function fieldNormalizer(
         return value;
       }
       return transform(value, ctx);
+    });
+}
+
+function leafPropertyKey(path: string): string | null {
+  if (!path) return null;
+  const lastDot = path.lastIndexOf(".");
+  const leaf = lastDot === -1 ? path : path.slice(lastDot + 1);
+  if (!leaf || leaf.includes("[")) return null;
+  return leaf;
+}
+
+function normalizeVolatileScalar(value: unknown): unknown {
+  if (typeof value === "string") {
+    if (UUID_EXACT_RE.test(value)) {
+      return "<uuid>";
+    }
+    const isoMatch = ISO8601_EXACT_RE.exec(value);
+    if (isoMatch && isValidIsoParts(isoMatch)) {
+      return "<iso8601>";
+    }
+    return "<string>";
+  }
+  if (typeof value === "number" && Number.isSafeInteger(value)) {
+    if (value >= UNIX_SECONDS_MIN && value <= UNIX_SECONDS_MAX) {
+      return "<unix-s>";
+    }
+    if (value >= UNIX_MILLIS_MIN && value <= UNIX_MILLIS_MAX) {
+      return "<unix-ms>";
+    }
+    return "<int>";
+  }
+  return value;
+}
+
+export function volatileFieldsPreset(
+  options: VolatileFieldsPresetOptions = {}
+): RequestNormalizer {
+  const keySet = new Set<string>(options.keys ?? DEFAULT_VOLATILE_KEYS);
+  for (const extra of options.extraKeys ?? []) {
+    keySet.add(extra);
+  }
+  const paths = options.paths ? [...options.paths] : undefined;
+
+  return (request, context) =>
+    mapRequestValues(request, context, (value, ctx) => {
+      const leaf = leafPropertyKey(ctx.path);
+      if (leaf === null || !keySet.has(leaf)) {
+        return value;
+      }
+      if (!matchesNormalizerPath(ctx.path, paths)) {
+        return value;
+      }
+      return normalizeVolatileScalar(value);
     });
 }
 
