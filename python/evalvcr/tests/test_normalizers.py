@@ -28,6 +28,21 @@ class RequestNormalizersTests(unittest.TestCase):
     def tearDown(self) -> None:
         clear_registered_suites()
 
+    def test_typed_replay(self) -> None:
+        preset = volatile_fields_preset(paths=[])
+        ctx = {"kind": "http.fetch", "provider": "example.test"}
+        body = {"id": 42.0, "created": 1700000000, "business.id": "keep", "timestamp": 2**53}
+        req = {"target": "https://example.test", "body": body}
+        normalized = preset(req, ctx)
+        self.assertEqual(normalized["body"], {**body, "id": "<int>", "created": "<unix-s>"})
+        self.assertEqual(preset(normalized, ctx), normalized)
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in ("record", "strict"):
+                with CassetteVCR("typed", cassette_path=Path(tmp) / "typed.evalvcr.json",
+                                 mode=mode, request_normalizers=[preset]) as vcr:
+                    vcr.interact("http.fetch", "example.test", req,
+                                 lambda: {"response": {"status": 200}})
+
     def test_unset_normalizers_preserve_exact_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cassette_path = Path(tmp) / "baseline.evalvcr.json"

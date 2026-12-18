@@ -415,3 +415,20 @@ describe("shape-preserving request normalizers", () => {
     }
   });
 });
+
+it("strictly replays typed volatile placeholders", async () => {
+  const cassettePath = join(makeTempDir(), "typed.evalvcr.json");
+  for (const mode of ["record", "strict"] as const) {
+    await withVCR({ name: "typed", cassettePath, mode, requestNormalizers: [volatileFieldsPreset({ paths: [] })] }, async (vcr) => {
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "example.test",
+        request: { target: "https://example.test", body: { id: mode === "record" ? 42 : 43, created: 1700000000 } },
+        execute: () => {
+          expect(mode).toBe("record");
+          return { response: { status: 200 } };
+        },
+      });
+    });
+  }
+});

@@ -146,11 +146,12 @@ function cloneAndWalkValue(
   depth: number,
   ancestors: WeakSet<object>,
   context: RequestNormalizerContext,
-  transform: ValueNormalizer
+  transform: ValueNormalizer,
+  propertyKey?: string
 ): unknown {
   if (depth >= MAX_WALK_DEPTH) return node;
   if (node === null || typeof node !== "object") {
-    return transform(node, { kind: context.kind, provider: context.provider, path });
+    return transform(node, { kind: context.kind, provider: context.provider, path, propertyKey });
   }
   if (ancestors.has(node)) return "[CIRCULAR]";
 
@@ -183,7 +184,7 @@ function cloneAndWalkValue(
         setSafeProp(
           out,
           key,
-          cloneAndWalkValue(node[key], nextPath, depth + 1, ancestors, context, transform)
+          cloneAndWalkValue(node[key], nextPath, depth + 1, ancestors, context, transform, key)
         );
       }
       return transform(out, { kind: context.kind, provider: context.provider, path });
@@ -419,16 +420,9 @@ export function fieldNormalizer(
     });
 }
 
-function leafPropertyKey(path: string): string | null {
-  if (!path) return null;
-  const lastDot = path.lastIndexOf(".");
-  const leaf = lastDot === -1 ? path : path.slice(lastDot + 1);
-  if (!leaf || leaf.includes("[")) return null;
-  return leaf;
-}
-
 function normalizeVolatileScalar(value: unknown): unknown {
   if (typeof value === "string") {
+    if (["<uuid>", "<iso8601>", "<unix-s>", "<unix-ms>", "<int>", "<string>"].includes(value)) return value;
     if (UUID_EXACT_RE.test(value)) {
       return "<uuid>";
     }
@@ -457,12 +451,12 @@ export function volatileFieldsPreset(
   for (const extra of options.extraKeys ?? []) {
     keySet.add(extra);
   }
-  const paths = options.paths ? [...options.paths] : undefined;
+  const paths = options.paths?.length ? [...options.paths] : undefined;
 
   return (request, context) =>
     mapRequestValues(request, context, (value, ctx) => {
-      const leaf = leafPropertyKey(ctx.path);
-      if (leaf === null || !keySet.has(leaf)) {
+      const leaf = ctx.propertyKey;
+      if (leaf === undefined || !keySet.has(leaf)) {
         return value;
       }
       if (!matchesNormalizerPath(ctx.path, paths)) {
