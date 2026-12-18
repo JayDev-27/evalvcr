@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -124,8 +123,7 @@ def _run_offline_pydantic_agent(
 
 
 def test_pydantic_ai_strict_replay() -> None:
-    mode = os.getenv("EVALVCR_MODE", "strict")
-    tool_calls, result = _run_offline_pydantic_agent(CASSETTES, mode=mode)
+    tool_calls, result = _run_offline_pydantic_agent(CASSETTES, mode="strict")
     assert tool_calls == [{"name": "get_order_status", "args": {"order_id": "ORD-882"}}]
     assert result == OrderStatusResult(
         order_id="ORD-882",
