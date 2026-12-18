@@ -1,6 +1,6 @@
-# Replay a PydanticAI structured tool-call agent offline
+# Replay a PydanticAI-style structured tool-call agent offline
 
-This recipe runs a two-turn structured tool-call agent flow (`get_order_status`
+This PydanticAI-style example uses a local stand-in and does not exercise PydanticAI itself. It runs a two-turn structured tool-call agent flow (`get_order_status`
 -> `OrderStatusResult`) driven through `CassetteVCR` without any network calls,
 API keys, or third-party runtime dependencies.
 

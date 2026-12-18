@@ -1,6 +1,6 @@
 # Copyright (c) 2026 evalvcr contributors
 # SPDX-License-Identifier: MIT
-"""Offline PydanticAI structured tool-call VCR recipe with zero external deps."""
+"""Offline PydanticAI-style structured tool-call VCR recipe with zero external deps."""
 
 from __future__ import annotations
 
