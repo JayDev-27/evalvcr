@@ -271,3 +271,16 @@ class TestCyclesRegression(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_direct_miss_scrubs_fields_and_handles_non_json_values() -> None:
+    secret = "".join(["sk-", "live_", "testsecret1234567890abcdef"])
+    error = CassetteMissError(
+        cassette_name="safe", kind="http.fetch", provider="example.test",
+        target=secret, fingerprint="abc",
+        diffs=[{"path": secret, "expected": {1}, "actual": b"bytes"}],
+    )
+    assert secret not in str(error)
+    assert secret not in error.target
+    assert secret not in error.diffs[0]["path"]
+    assert "[unserializable]" in str(error)

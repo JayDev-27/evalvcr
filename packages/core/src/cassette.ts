@@ -346,8 +346,10 @@ function compareDiffValues(
     }
   }
 
-  if (canonicalJson(expected) === canonicalJson(actual)) {
-    return [];
+  try {
+    if (canonicalJson(expected) === canonicalJson(actual)) return [];
+  } catch {
+    // Non-JSON values still deserve a diff when equality cannot be established.
   }
 
   return [{

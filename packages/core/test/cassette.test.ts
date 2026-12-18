@@ -324,3 +324,16 @@ describe("canonical and cyclic regression", () => {
     });
   });
 });
+
+it("scrubs direct miss diagnostics and tolerates bigint and missing values", () => {
+  const secret = ["sk-", "live_", "testsecret1234567890abcdef"].join("");
+  const error = new CassetteMissError({
+    cassetteName: "safe", kind: "http.fetch", provider: "example.test",
+    target: secret, fingerprint: "abc",
+    diffs: [{ path: secret, expected: undefined, actual: BigInt(2) }],
+  });
+  expect(error.message).toContain("expected=undefined");
+  expect(error.message).not.toContain(secret);
+  expect(error.target).not.toContain(secret);
+  expect(error.diffs?.[0]?.path).not.toContain(secret);
+});

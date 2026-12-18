@@ -487,12 +487,13 @@ def _compare_diff_values(
             act_ancestors.pop(id(actual), None)
         return diffs
 
-    if (
-        expected is not _MISSING
-        and actual is not _MISSING
-        and canonical_json(expected) == canonical_json(actual)
-    ):
-        return []
+    if expected is not _MISSING and actual is not _MISSING:
+        try:
+            if canonical_json(expected) == canonical_json(actual):
+                return []
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            # Keep the diff when canonical equality cannot be established.
+            pass
 
     return [
         {
