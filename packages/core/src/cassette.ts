@@ -42,8 +42,17 @@ export interface VCREngineOptions {
   metadata?: Record<string, unknown>;
 }
 
+function diagnosticString(value: unknown, canonical = false): string {
+  try {
+    if (canonical) return canonicalJson(value);
+    return JSON.stringify(value, (_, v) => typeof v === "bigint" ? String(v) : v) ?? "undefined";
+  } catch {
+    return "[unserializable]";
+  }
+}
+
 function formatMissDiffValue(value: unknown, maxLen = 80): string {
-  const raw = scrubText(JSON.stringify(scrubValue(value)) ?? "undefined");
+  const raw = scrubText(diagnosticString(scrubValue(value)));
   if (raw.length <= maxLen) return raw;
   return `${raw.slice(0, maxLen - 3)}...`;
 }
@@ -60,7 +69,7 @@ function collectLeafFields(
     return;
   }
   if (typeof value !== "object" || value === null) {
-    if (prefix) out.set(prefix, canonicalJson(value));
+    if (prefix) out.set(prefix, diagnosticString(value, true));
     return;
   }
   if (ancestors.has(value)) {
@@ -82,7 +91,7 @@ function collectLeafFields(
       }
       return;
     }
-    if (prefix) out.set(prefix, canonicalJson(value));
+    if (prefix) out.set(prefix, diagnosticString(value, true));
   } finally {
     ancestors.delete(value);
   }
@@ -133,7 +142,7 @@ export class CassetteMissError extends Error {
       .slice(0, 3)
       .map(
         (d) =>
-          `${d.path}: expected=${formatMissDiffValue(d.expected)} actual=${formatMissDiffValue(d.actual)}`
+          `${scrubText(d.path || "<root>")}: expected=${formatMissDiffValue(d.expected)} actual=${formatMissDiffValue(d.actual)}`
       )
       .join("; ");
     const candidateTag =
@@ -148,13 +157,17 @@ export class CassetteMissError extends Error {
     this.cassetteName = params.cassetteName;
     this.kind = params.kind;
     this.provider = params.provider;
-    this.target = params.target;
+    this.target = scrubText(params.target);
     this.fingerprint = params.fingerprint;
     if (params.candidateIndex !== undefined) {
       this.candidateIndex = params.candidateIndex;
     }
     if (params.diffs !== undefined) {
-      this.diffs = params.diffs;
+      this.diffs = params.diffs.map((d) => ({
+        path: scrubText(d.path || "<root>"),
+        expected: scrubValue(d.expected),
+        actual: scrubValue(d.actual),
+      }));
     }
   }
 }

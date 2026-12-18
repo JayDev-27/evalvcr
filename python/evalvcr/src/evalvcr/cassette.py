@@ -63,10 +63,19 @@ def _walk_non_finite(value: Any, path: str, errors: list[str]) -> None:
             _walk_non_finite(item, next_path, errors)
 
 
+def _diagnostic_string(value: Any, *, canonical: bool = False) -> str:
+    try:
+        if canonical:
+            return canonical_json(value)
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return "[unserializable]"
+
+
 def _format_miss_diff(diff: dict[str, Any]) -> str:
     path = diff.get("path") or "<root>"
-    expected = scrub_text(json.dumps(scrub_value(diff.get("expected")), ensure_ascii=False))
-    actual = scrub_text(json.dumps(scrub_value(diff.get("actual")), ensure_ascii=False))
+    expected = scrub_text(_diagnostic_string(diff.get("expected")))
+    actual = scrub_text(_diagnostic_string(diff.get("actual")))
     if len(expected) > 80:
         expected = expected[:77] + "..."
     if len(actual) > 80:
@@ -90,7 +99,7 @@ class CassetteMissError(RuntimeError):
         self.candidate_index = candidate_index
         self.diffs = [
             {
-                "path": d.get("path"),
+                "path": scrub_text(d.get("path") or "<root>"),
                 "expected": scrub_value(d.get("expected")),
                 "actual": scrub_value(d.get("actual")),
             }
@@ -112,7 +121,7 @@ class CassetteMissError(RuntimeError):
         self.cassette_name = cassette_name
         self.kind = kind
         self.provider = provider
-        self.target = target
+        self.target = scrub_text(target)
         self.fingerprint = fingerprint
 
 
@@ -902,9 +911,9 @@ class CassetteVCR:
             if prefix:
                 out[prefix] = '"[MAX_DEPTH]"'
             return
-        if not isinstance(value, (dict, list)):
+        if not isinstance(value, (dict, list, tuple)):
             if prefix:
-                out[prefix] = canonical_json(value)
+                out[prefix] = _diagnostic_string(value, canonical=True)
             return
         seen = set() if ancestors is None else ancestors
         obj_id = id(value)
@@ -914,7 +923,7 @@ class CassetteVCR:
             return
         seen.add(obj_id)
         try:
-            if isinstance(value, list):
+            if isinstance(value, (list, tuple)):
                 for idx, item in enumerate(value):
                     CassetteVCR._collect_leaf_fields(
                         item, f"{prefix}[{idx}]", out, seen, depth + 1
@@ -995,7 +1004,7 @@ class CassetteVCR:
         scrubbed_req: Any,
         fingerprint: str,
     ) -> None:
-        target = scrub_text(str(scrub_value(self._scrubbed_target(request, scrubbed_req))))
+        target = str(self._scrubbed_target(request, scrubbed_req))
         effective_req = (
             scrubbed_req.value
             if hasattr(scrubbed_req, "value")
@@ -1013,7 +1022,7 @@ class CassetteVCR:
             candidate_index, _recorded_item, expected_env, comp_fp = closest
             diffs = [
                 {
-                    "path": d.get("path"),
+                    "path": scrub_text(d.get("path") or "<root>"),
                     "expected": scrub_value(d.get("expected")),
                     "actual": scrub_value(d.get("actual")),
                 }
