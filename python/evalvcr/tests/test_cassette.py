@@ -268,19 +268,62 @@ class TestCyclesRegression(unittest.TestCase):
                 self.assertNotIn(raw_secret, str(err))
                 self.assertNotIn(raw_secret, json.dumps(err.diffs))
 
+    def test_direct_miss_scrubs_fields_and_handles_non_json_values(self) -> None:
+        secret = "".join(["sk-", "live_", "testsecret1234567890abcdef"])
+        error = CassetteMissError(
+            cassette_name="safe",
+            kind="http.fetch",
+            provider="example.test",
+            target=secret,
+            fingerprint="abc",
+            diffs=[{"path": secret, "expected": {1}, "actual": b"bytes"}],
+        )
+        self.assertNotIn(secret, str(error))
+        self.assertNotIn(secret, error.target)
+        self.assertNotIn(secret, error.diffs[0]["path"])
+        self.assertIn("[unserializable]", str(error))
+
+    def test_miss_prefers_same_provider_and_target_over_cross_provider_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cassette_dir = Path(tmp) / "cassettes"
+            with CassetteVCR("provider-prec", cassette_dir=cassette_dir, mode="record") as vcr:
+                vcr.interact(
+                    "llm.chat",
+                    "openai",
+                    {
+                        "method": "POST",
+                        "target": "https://api.openai.com/v1/chat/completions",
+                        "body": {"prompt": "expected openai prompt"},
+                    },
+                    lambda: {"response": {"status": 200}},
+                )
+                vcr.interact(
+                    "llm.chat",
+                    "anthropic",
+                    {
+                        "method": "POST",
+                        "target": "https://api.anthropic.com/v1/messages",
+                        "body": {"a": 1, "b": 2, "c": 3, "d": 4, "secret_context": "other-provider-private"},
+                    },
+                    lambda: {"response": {"status": 200}},
+                )
+
+            with CassetteVCR("provider-prec", cassette_dir=cassette_dir, mode="replay") as vcr:
+                with self.assertRaises(CassetteMissError) as caught:
+                    vcr.interact(
+                        "llm.chat",
+                        "openai",
+                        {
+                            "method": "POST",
+                            "target": "https://api.openai.com/v1/chat/completions",
+                            "body": {"a": 1, "b": 2, "c": 3, "d": 4, "prompt": "actual openai prompt"},
+                        },
+                        lambda: {},
+                    )
+                err = caught.exception
+                self.assertEqual(err.candidate_index, 0)
+                self.assertNotIn("other-provider-private", json.dumps(err.diffs))
+
 
 if __name__ == "__main__":
     unittest.main()
-
-
-def test_direct_miss_scrubs_fields_and_handles_non_json_values() -> None:
-    secret = "".join(["sk-", "live_", "testsecret1234567890abcdef"])
-    error = CassetteMissError(
-        cassette_name="safe", kind="http.fetch", provider="example.test",
-        target=secret, fingerprint="abc",
-        diffs=[{"path": secret, "expected": {1}, "actual": b"bytes"}],
-    )
-    assert secret not in str(error)
-    assert secret not in error.target
-    assert secret not in error.diffs[0]["path"]
-    assert "[unserializable]" in str(error)

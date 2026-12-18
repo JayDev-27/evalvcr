@@ -945,7 +945,7 @@ class CassetteVCR:
         target: str,
         actual_env: dict[str, Any],
     ) -> tuple[int, dict[str, Any], dict[str, Any], str] | None:
-        """Select closest unused candidate: same kind first, then highest field overlap."""
+        """Select closest unused candidate: kind -> provider -> target -> field overlap."""
         unconsumed = [
             (idx, item)
             for idx, item in enumerate(self._recorded)
@@ -982,10 +982,10 @@ class CassetteVCR:
             target_match = 1 if item_target == target else 0
             ranked.append(
                 (
-                    -exact_matches,
-                    -key_matches,
                     -prov_match,
                     -target_match,
+                    -exact_matches,
+                    -key_matches,
                     idx,
                     idx,
                     item,

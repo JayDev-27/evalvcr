@@ -742,12 +742,12 @@ export class VCREngine implements VCRController {
         const targetScore = comp.request.target === effectiveReq.target ? 1 : 0;
         const isBetter =
           bestIndex === -1 ||
-          exactMatches > bestExact ||
-          (exactMatches === bestExact &&
-            (keyMatches > bestKey ||
-              (keyMatches === bestKey &&
-                (provScore > bestProv ||
-                  (provScore === bestProv && targetScore > bestTarget)))));
+          provScore > bestProv ||
+          (provScore === bestProv &&
+            (targetScore > bestTarget ||
+              (targetScore === bestTarget &&
+                (exactMatches > bestExact ||
+                  (exactMatches === bestExact && keyMatches > bestKey)))));
         if (isBetter) {
           bestIndex = i;
           bestExpectedEnv = itemEnv;
